@@ -6,7 +6,18 @@
 -- Run these queries after loading cleaned_orders.csv
 -- into a table named: orders
 -- and customers.csv into a table named: customers
+--
+-- orders.pre_acquisition_order marks rows whose order_date is before the
+-- customer's acquisition_date. Those rows are a generation anomaly and are
+-- excluded from the analysis population through the view below.
 -- ============================================================
+
+DROP VIEW IF EXISTS orders_analysis;
+CREATE VIEW orders_analysis AS
+SELECT *
+FROM orders
+WHERE COALESCE(pre_acquisition_order, 0) IN (0, 'False', 'false')
+  AND date(order_date) >= date(acquisition_date);
 
 
 -- ============================================================
@@ -25,7 +36,7 @@ SELECT
     ROUND(
         100.0 * SUM(CASE WHEN discount_pct > 0 THEN 1 ELSE 0 END) / COUNT(*), 1
     )                                               AS pct_orders_discounted
-FROM orders;
+FROM orders_analysis;
 
 
 -- ============================================================
@@ -41,7 +52,7 @@ SELECT
     ROUND(AVG(discount_pct), 1)                     AS avg_discount_pct,
     ROUND(AVG(paid_amount), 2)                      AS avg_paid_amount,
     ROUND(AVG(net_revenue), 2)                      AS avg_net_revenue_per_order
-FROM orders
+FROM orders_analysis
 GROUP BY acquisition_type
 ORDER BY total_customers DESC;
 
@@ -57,7 +68,7 @@ WITH first_orders AS (
     SELECT
         customer_id,
         MIN(DATE(order_date, 'start of month'))     AS cohort_month
-    FROM orders
+    FROM orders_analysis
     GROUP BY customer_id
 ),
 
@@ -67,7 +78,7 @@ monthly_orders AS (
         o.customer_id,
         f.cohort_month,
         DATE(o.order_date, 'start of month')        AS order_month
-    FROM orders o
+    FROM orders_analysis o
     JOIN first_orders f ON o.customer_id = f.customer_id
 ),
 
@@ -115,7 +126,7 @@ ORDER BY a.cohort_month, a.month_number;
 
 WITH first_orders AS (
     SELECT customer_id, MIN(order_date) AS first_order_date
-    FROM orders
+    FROM orders_analysis
     GROUP BY customer_id
 ),
 
@@ -126,7 +137,7 @@ orders_with_days AS (
         o.order_date,
         f.first_order_date,
         JULIANDAY(o.order_date) - JULIANDAY(f.first_order_date) AS days_since_first
-    FROM orders o
+    FROM orders_analysis o
     JOIN first_orders f ON o.customer_id = f.customer_id
 )
 
@@ -169,24 +180,21 @@ WITH customer_metrics AS (
         SUM(net_revenue)                            AS total_net_revenue,
         MIN(order_date)                             AS first_order_date,
         MAX(order_date)                             AS last_order_date,
-        JULIANDAY(MAX(order_date)) - JULIANDAY(MIN(order_date)) + 1 AS lifespan_days
-    FROM orders
+        JULIANDAY(MAX(order_date)) - JULIANDAY(MIN(order_date)) AS lifespan_days
+    FROM orders_analysis
     GROUP BY customer_id, acquisition_type
 ),
 
 clv_calc AS (
     SELECT
         *,
-        -- Orders per month
-        CASE WHEN lifespan_days < 30 THEN total_orders
-             ELSE total_orders / (lifespan_days / 30.0)
-        END                                         AS orders_per_month,
+        -- Orders per month, using a 30-day minimum active span.
+        -- This matches notebook 2. A 1-day floor would treat a single-order
+        -- customer as 30 orders per month and inflate 12-month CLV.
+        total_orders / (MAX(lifespan_days, 30) / 30.0) AS orders_per_month,
 
-        -- Estimated 12-month CLV
-        avg_order_value * CASE
-            WHEN lifespan_days < 30 THEN total_orders
-            ELSE total_orders / (lifespan_days / 30.0)
-        END * 12                                    AS clv_12m_est
+        -- Estimated 12-month CLV = average order value x orders per month x 12
+        avg_order_value * total_orders / (MAX(lifespan_days, 30) / 30.0) * 12 AS clv_12m_est
     FROM customer_metrics
 )
 
@@ -224,7 +232,7 @@ SELECT
         100.0 * (SUM(gross_margin) - SUM(gross_order_value - paid_amount) * 0.5)
         / SUM(gross_order_value), 1
     )                                               AS net_margin_pct_after_discount
-FROM orders
+FROM orders_analysis
 GROUP BY restaurant_category
 ORDER BY net_margin_pct_after_discount ASC;
 
@@ -243,7 +251,7 @@ WITH customer_disc_behaviour AS (
         SUM(CASE WHEN discount_pct = 0 THEN 1 ELSE 0 END)      AS full_price_orders,
         ROUND(AVG(discount_pct), 1)                             AS avg_discount_pct,
         ROUND(AVG(paid_amount), 2)                              AS avg_order_value
-    FROM orders
+    FROM orders_analysis
     GROUP BY customer_id, acquisition_type
 )
 
@@ -274,7 +282,7 @@ WITH customer_revenue AS (
         acquisition_type,
         SUM(paid_amount)                            AS total_revenue,
         NTILE(5) OVER (ORDER BY SUM(paid_amount) DESC) AS revenue_quintile
-    FROM orders
+    FROM orders_analysis
     GROUP BY customer_id, acquisition_type
 )
 
@@ -308,7 +316,7 @@ SELECT
     ROUND(SUM(gross_order_value - paid_amount), 0)  AS total_discount_given_inr,
     ROUND(SUM(net_revenue), 0)                      AS platform_net_revenue_inr,
     ROUND(AVG(discount_pct), 1)                     AS avg_discount_pct
-FROM orders
+FROM orders_analysis
 GROUP BY order_month, acquisition_type
 ORDER BY order_month, acquisition_type;
 
@@ -329,7 +337,7 @@ SELECT
         100.0 * SUM(gross_order_value - paid_amount) / SUM(gross_order_value), 1
     )                                               AS discount_as_pct_of_gmv
 
-FROM orders
+FROM orders_analysis
 
 UNION ALL
 
@@ -344,5 +352,5 @@ SELECT
     ROUND(
         100.0 * SUM(gross_order_value - paid_amount) / SUM(gross_order_value), 1
     )
-FROM orders
+FROM orders_analysis
 GROUP BY acquisition_type;

@@ -20,14 +20,18 @@ The GMV numbers look great. But no one is tracking what happens *after* acquisit
 
 ## Key Findings
 
+Figures below are recomputed from the cleaned synthetic data after the fixes described in **Data quality notes**. The analysis population excludes 5,008 orders dated before the customer's acquisition date, leaving **4,992 orders** from **2,149 customers**.
+
 | Metric | Discount Acquired | Organic Acquired | Gap |
 |--------|-----------------|-----------------|-----|
-| Month-1 Retention | ~42% | ~61% | Organic 23% higher |
-| 12-Month CLV (est.) | INR 1,840 | INR 2,680 | INR 840 per customer |
-| Avg Discount Used | 34% | 8% | — |
-| Coupon Dependency Rate | 38% of customers | 6% of customers | — |
+| Month-1 Retention | 26.7% | 21.9% | Discount cohort is higher at month 1 on this synthetic extract |
+| 12-Month CLV (est.) | INR 2,020 | INR 2,787 | Organic higher by INR 767 per customer |
+| Avg Discount Used | 33.7% | 8.8% | — |
+| Coupon Dependency Rate | 93.6% of customers | 33.1% of customers | — |
 
-**Fast Food, Chinese, and Beverages** — the 3 highest-volume discount categories — show net margins below 9% after discount subsidy. They are growing GMV while destroying unit economics.
+Month-1 retention is the unweighted average of cohort-level month-1 rates in notebook 2. It does **not** show organic customers retaining better than discount-acquired customers.
+
+**Fast Food (6.7%)** and **Chinese (9.8%)** are the only categories with net margin below 10% after the discount subsidy. **Beverages (29.8%)** and **Desserts (21.8%)** have the highest margin rates. Worst category is selected by **margin percentage**, not by absolute net margin in INR.
 
 ---
 
@@ -76,6 +80,7 @@ jupyter notebook notebooks/02_cohort_analysis.ipynb
 
 # 4. SQL queries — load 02_cleaned_orders.csv into SQLite/DB Browser
 # Then run sql/zomato_queries.sql
+# The script creates orders_analysis, which excludes pre-acquisition orders.
 ```
 
 ---
@@ -114,6 +119,13 @@ Order-level coupon data is not publicly available for Zomato.
 This project uses synthetic data generated with realistic distribution parameters
 drawn from Zomato's published investor reports and industry benchmarks.
 The Kaggle "Zomato Restaurants India" dataset provides the restaurant/category layer.
+
+## Data quality notes
+
+- **Category casing.** The dirty-data step used two independent random samples when uppercasing `restaurant_category`. Pandas aligned those samples by index and wrote `NaN` into 100 categories. The injection now samples the rows once, and category labels are standardised before category-level rating imputation. The cleaned file has 0 missing categories.
+- **Pre-acquisition orders.** Order dates were generated independently of acquisition dates, so 5,008 of 10,000 cleaned orders fall before `acquisition_date`. These rows are kept and marked with `pre_acquisition_order = True`. Notebook 2 and the SQL view `orders_analysis` exclude them from cohort, CLV, margin and dependency metrics.
+- **12-month CLV.** CLV = average paid order value × orders per month × 12. Orders per month uses the span from first to last order, with a minimum active span of 30 days. The previous 1-day floor made single-order customers look like 30 orders per month. Notebook 2 and SQL Query 5 now use the same rule, and both give average CLV of INR 2,020 (discount) and INR 2,787 (organic).
+- **Margin ranking.** The notebook previously sorted categories by absolute net margin, so Desserts (lowest INR margin, 21.8% margin rate) was reported as the worst category. Categories are now sorted by `margin_pct`, matching SQL Query 6. Fast Food is the lowest margin rate at 6.7%.
 
 ---
 
